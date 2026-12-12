@@ -1,17 +1,22 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom"
+import type { Session } from "@supabase/supabase-js"
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, AudioLines, BarChart3, Check,
   ChevronDown, CircleHelp, Clipboard, Clock3, FileText, Globe2, Languages,
-  LockKeyhole, Menu, MessageSquare, MoreHorizontal, Paperclip, Plus, Search, Send,
+  LockKeyhole, LogOut, Menu, MessageSquare, MoreHorizontal, Paperclip, Plus, Search, Send,
   Eye, EyeOff, Settings2, ShieldCheck, Sparkles, WandSparkles, X, Zap,
 } from "lucide-react"
+import { createPortal } from "react-dom"
 import { GlassButton } from "./components/ui/glass-button"
+import { ensureWorkspaceSession, isSupabaseConfigured, supabase } from "./lib/supabase"
+import "./usage.css"
 
 type TaskId = "chat" | "translate" | "documents" | "guide" | "research" | "create" | "data"
 type Message = { role: "user" | "assistant"; content: string; createdAt: number }
 type SavedChat = { id: string; title: string; updatedAt: number; messages: Message[] }
 type Attachment = { file: File; preview?: string }
+type UsageSnapshot = { allowed: boolean; tier: "preview" | "free"; used: number; limit: number; remaining: number; code?: string }
 
 const taskItems: { id: TaskId; label: string; description: string; icon: typeof MessageSquare; placeholder: string }[] = [
   { id: "chat", label: "AI Chat", description: "Ask anything, in your own words.", icon: MessageSquare, placeholder: "Ask anything…" },
@@ -24,10 +29,18 @@ const taskItems: { id: TaskId; label: string; description: string; icon: typeof 
 ]
 
 const plans = [
-  { name: "Free", price: "$0", detail: "A thoughtful place to begin", features: ["Everyday AI chat", "A taste of translation", "Basic document summaries", "A personal workspace"] },
+  { name: "Free", price: "$0", detail: "Free for as long as you need it", features: ["100 AI messages each day", "Chat, translate, and plan", "Basic document summaries", "A personal workspace"] },
   { name: "Pro", price: "$12", detail: "For your ideas in motion", features: ["More room to explore", "Advanced document help", "Research and planning", "Data analysis tools"] },
   { name: "Business", price: "Let’s talk", detail: "For teams building together", features: ["Flexible usage", "Productivity toolkit", "Team features, coming soon", "Dedicated support"] },
 ]
+
+function getAccountName(user: Session["user"]) {
+  for (const key of ["full_name", "name"]) {
+    const value = user.user_metadata?.[key]
+    if (typeof value === "string" && value.trim()) return value.trim()
+  }
+  return user.email?.split("@")[0] || "Free account"
+}
 
 function Logo({ compact = false }: { compact?: boolean }) {
   return <Link className={`brand ${compact ? "brand-compact" : ""}`} to="/" aria-label="Nexora AI home"><span className="brand-mark"><span /></span><span>NEXORA <b>AI</b></span></Link>
@@ -60,12 +73,51 @@ function SiteFooter() {
 }
 
 function AuthPage({ mode }: { mode: "login" | "signup" }) {
+  const navigate = useNavigate()
   const [notice, setNotice] = useState("")
   const [passwordVisible, setPasswordVisible] = useState(false)
+  const [busy, setBusy] = useState(false)
   const signup = mode === "signup"
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setNotice("Account access isn’t connected yet. No credentials were sent or saved. Connect Supabase authentication to enable sign in.")
+    if (!supabase) {
+      setNotice("Sign-in needs VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in the frontend environment.")
+      return
+    }
+    const form = new FormData(event.currentTarget)
+    const email = String(form.get("email") ?? "").trim()
+    const password = String(form.get("password") ?? "")
+    const name = String(form.get("name") ?? "").trim()
+    setBusy(true)
+    setNotice("")
+    try {
+      if (signup) {
+        const { data: sessionData } = await supabase.auth.getSession()
+        if (sessionData.session?.user.is_anonymous) {
+          const { error } = await supabase.auth.updateUser({ email, password, data: { full_name: name } }, { emailRedirectTo: `${window.location.origin}/app` })
+          if (error) throw error
+          const { data: updated, error: refreshError } = await supabase.auth.refreshSession()
+          if (refreshError) throw refreshError
+          if (updated.session && !updated.session.user.is_anonymous) navigate("/app")
+          else setNotice("Check your email to confirm the address and finish creating your free account.")
+        } else {
+          const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name }, emailRedirectTo: `${window.location.origin}/app` } })
+          if (error) throw error
+          if (data.session) navigate("/app")
+          else setNotice("Check your email to confirm the address and finish creating your free account.")
+        }
+      } else {
+        const { data: current } = await supabase.auth.getSession()
+        if (current.session?.user.is_anonymous) await supabase.auth.signOut()
+        const { error } = await supabase.auth.signInWithPassword({ email, password })
+        if (error) throw error
+        navigate("/app")
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Account access could not be completed. Please try again.")
+    } finally {
+      setBusy(false)
+    }
   }
   return (
     <main className="auth-page">
@@ -78,16 +130,16 @@ function AuthPage({ mode }: { mode: "login" | "signup" }) {
         <Logo />
         <span className="section-kicker">{signup ? "YOUR WORKSPACE STARTS HERE" : "GOOD TO SEE YOU AGAIN"}</span>
         <h1>{signup ? "Create your space" : "Welcome back"}</h1>
-        <p className="auth-subtitle">{signup ? "A thoughtful workspace for whatever you’re working on." : "Pick up where your ideas left off."}</p>
+        <p className="auth-subtitle">{signup ? "Keep Nexora free forever, with 100 messages each day." : "Pick up where your ideas left off."}</p>
         <form onSubmit={submit} className="auth-form">
-          <label>Email address<input type="email" placeholder="you@example.com" autoComplete="email" required /></label>
-          {signup && <label>Your name<input type="text" placeholder="How should we call you?" autoComplete="name" required /></label>}
-          <label>Password<div className="password-wrap"><input type={passwordVisible ? "text" : "password"} placeholder="At least 8 characters" autoComplete={signup ? "new-password" : "current-password"} minLength={8} required /><button type="button" className="password-toggle" aria-label={passwordVisible ? "Hide password" : "Show password"} aria-pressed={passwordVisible} onClick={() => setPasswordVisible(value => !value)}>{passwordVisible ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></label>
-          <GlassButton kind="primary" type="submit" className="full-button">{signup ? "Create account" : "Log in"}<ArrowRight size={16} /></GlassButton>
+          <label>Email address<input name="email" type="email" placeholder="you@example.com" autoComplete="email" required /></label>
+          {signup && <label>Your name<input name="name" type="text" placeholder="How should we call you?" autoComplete="name" required /></label>}
+          <label>Password<div className="password-wrap"><input name="password" type={passwordVisible ? "text" : "password"} placeholder="At least 8 characters" autoComplete={signup ? "new-password" : "current-password"} minLength={8} required /><button type="button" className="password-toggle" aria-label={passwordVisible ? "Hide password" : "Show password"} aria-pressed={passwordVisible} onClick={() => setPasswordVisible(value => !value)}>{passwordVisible ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></label>
+          <GlassButton kind="primary" type="submit" disabled={busy} className="full-button">{busy ? "Please wait…" : signup ? "Create free account" : "Log in"}<ArrowRight size={16} /></GlassButton>
         </form>
         {notice && <div className="inline-notice" role="status"><CircleHelp size={16} /><span>{notice}</span></div>}
         <div className="auth-switch">{signup ? "Already have an account?" : "New to Nexora?"} <Link to={signup ? "/login" : "/signup"}>{signup ? "Log in" : "Create an account"}</Link></div>
-        <p className="auth-privacy"><LockKeyhole size={13} /> Preview only. This frontend does not store passwords.</p>
+        <p className="auth-privacy"><LockKeyhole size={13} /> Sign-in is handled by your connected Supabase project.</p>
       </div></section>
     </main>
   )
@@ -99,8 +151,8 @@ function Pricing() {
   return <><SiteHeader /><main className="pricing-page section-wrap"><div className="pricing-intro"><span className="section-kicker">PLANS THAT KEEP THINGS SIMPLE</span><h1>Find your <em>flow.</em></h1><p>Start small. Choose more room when you need it.</p><div className="billing-switch"><button className={!yearly ? "active" : ""} onClick={() => setYearly(false)}>Monthly</button><button className={yearly ? "active" : ""} onClick={() => setYearly(true)}>Yearly <span>Save 20%</span></button></div></div><div className="plans-grid">{plans.map((plan, index) => { const price = index === 1 && yearly ? "$9" : plan.price; return <article className={`plan-card ${index === 1 ? "plan-featured" : ""}`} key={plan.name}><div className="plan-card-top"><span>{plan.name.toUpperCase()}</span>{index === 1 && <span className="popular-tag">MOST FLEXIBLE</span>}</div><div className="plan-price">{price}<small>{index === 1 ? "/ month" : index === 0 ? "/ forever" : ""}</small></div><p className="plan-detail">{plan.detail}</p><button className="plan-choose" onClick={() => setSelected(plan.name)}>{index === 2 ? "Talk to us" : index === 0 ? "Start with Free" : "Choose Pro"}<ArrowRight size={15} /></button><div className="plan-divider" /><span className="includes-label">WHAT’S INCLUDED</span><ul>{plan.features.map(feature => <li key={feature}><Check size={14} />{feature}</li>)}</ul></article> })}</div><p className="pricing-footnote"><ShieldCheck size={14} /> Plan selection is a preview. Checkout and subscription management aren’t connected.</p>{selected && <div className="notice-overlay" role="presentation" onClick={() => setSelected("")}><div className="notice-modal" role="dialog" aria-modal="true" aria-labelledby="plan-title" onClick={event => event.stopPropagation()}><button className="modal-close" onClick={() => setSelected("")} aria-label="Close"><X size={17} /></button><span className="feature-icon"><Zap size={18} /></span><span className="section-kicker">{selected.toUpperCase()} PLAN</span><h2 id="plan-title">A good place to start.</h2><p>Plan selection is ready to connect. No payment has been taken and no subscription was created.</p><GlassButton kind="primary" to="/app" onClick={() => setSelected("")}>Explore the workspace <ArrowRight size={15} /></GlassButton></div></div>}</main><SiteFooter /></>
 }
 
-function readSavedChats(): SavedChat[] {
-  try { const value = localStorage.getItem("nexora.chats"); return value ? JSON.parse(value) as SavedChat[] : [] } catch { return [] }
+function readSavedChats(userId: string): SavedChat[] {
+  try { const value = localStorage.getItem(`nexora.chats.${userId}`); return value ? JSON.parse(value) as SavedChat[] : [] } catch { return [] }
 }
 
 function toBase64(file: File) {
@@ -115,7 +167,7 @@ function toBase64(file: File) {
 function Workspace() {
   const navigate = useNavigate()
   const [task, setTask] = useState<TaskId>("chat")
-  const [chats, setChats] = useState<SavedChat[]>(readSavedChats)
+  const [chats, setChats] = useState<SavedChat[]>([])
   const [chatId, setChatId] = useState<string>(() => crypto.randomUUID())
   const [messages, setMessages] = useState<Message[]>([])
   const [draft, setDraft] = useState("")
@@ -125,15 +177,50 @@ function Workspace() {
   const [targetLanguage, setTargetLanguage] = useState("English")
   const [notice, setNotice] = useState("")
   const [busy, setBusy] = useState(false)
+  const [authReady, setAuthReady] = useState(false)
+  const [session, setSession] = useState<Session | null>(null)
+  const [usage, setUsage] = useState<UsageSnapshot | null>(null)
   const [copied, setCopied] = useState(-1)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
+  const [profileError, setProfileError] = useState("")
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const currentTask = useMemo(() => taskItems.find(item => item.id === task) ?? taskItems[0], [task])
-  const webhook = import.meta.env.VITE_N8N_WEBHOOK_URL?.trim()
   const languages = ["English", "Hindi", "Spanish", "French", "German", "Japanese", "Arabic", "Portuguese"]
 
-  useEffect(() => { try { localStorage.setItem("nexora.chats", JSON.stringify(chats)) } catch { /* Private browsing or full storage should not block the workspace. */ } }, [chats])
+  useEffect(() => {
+    let active = true
+    async function initializeWorkspace() {
+      if (!isSupabaseConfigured || !supabase) {
+        setNotice("Add the Supabase URL and anon key to this environment to enable the free preview.")
+        setAuthReady(true)
+        return
+      }
+      try {
+        const currentSession = await ensureWorkspaceSession()
+        if (!active) return
+        setSession(currentSession)
+        setChats(readSavedChats(currentSession.user.id))
+        const response = await fetch("/api/usage", { headers: { Authorization: `Bearer ${currentSession.access_token}` } })
+        const result = await response.json() as { usage?: UsageSnapshot; error?: string }
+        if (!response.ok || !result.usage) throw new Error(result.error ?? "Usage tracking could not be loaded.")
+        if (active) setUsage(result.usage)
+      } catch (error) {
+        if (active) setNotice(error instanceof Error ? error.message : "Your preview session could not be started.")
+      } finally {
+        if (active) setAuthReady(true)
+      }
+    }
+    void initializeWorkspace()
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (!session) return
+    try { localStorage.setItem(`nexora.chats.${session.user.id}`, JSON.stringify(chats)) } catch { /* Private browsing or full storage should not block the workspace. */ }
+  }, [chats, session?.user.id])
   useEffect(() => { if (inputRef.current) { inputRef.current.style.height = "auto"; inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 180)}px` } }, [draft])
 
   function startNewChat() { setChatId(crypto.randomUUID()); setMessages([]); setTask("chat"); setDraft(""); setAttachments([]); setNotice(""); setSidebarOpen(false) }
@@ -150,21 +237,21 @@ function Workspace() {
     event?.preventDefault()
     const clean = content.trim()
     if ((!clean && files.length === 0) || busy) return
-    if (!webhook) { setNotice("The AI connection isn’t set up yet. Add VITE_N8N_WEBHOOK_URL to the frontend environment, then restart the dev server. Your message hasn’t been sent."); return }
+    if (!session) { setNotice("Your free preview session is not ready. Check the Supabase setup and try again."); return }
     setBusy(true); setNotice("")
     const userMessage: Message = { role: "user", content: clean || `Shared ${files.length} file${files.length === 1 ? "" : "s"}`, createdAt: Date.now() }
     const next = [...messages, userMessage]
     setMessages(next); setDraft(""); setAttachments([])
     try {
       const payloadFiles = await Promise.all(files.map(async ({ file }) => ({ name: file.name, type: file.type, size: file.size, data: await toBase64(file) })))
-      const response = await fetch(webhook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conversationId: chatId, message: clean, selectedLanguage: language, sourceLanguage, targetLanguage, taskType: task, history: messages.map(({ role, content }) => ({ role, content })), attachments: payloadFiles }) })
-      if (!response.ok) throw new Error(`The assistant returned an error (${response.status}). Please try again.`)
-      const result = await response.json() as { success?: boolean; conversationId?: string; reply?: string; taskType?: string }
+      const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ conversationId: chatId, message: clean, selectedLanguage: language, sourceLanguage, targetLanguage, taskType: task, history: messages.map(({ role, content }) => ({ role, content })), attachments: payloadFiles }) })
+      const result = await response.json() as { reply?: string; error?: string; code?: string; usage?: UsageSnapshot }
+      if (result.usage) setUsage(result.usage)
+      if (!response.ok) throw new Error(result.error ?? `The assistant returned an error (${response.status}). Please try again.`)
       if (typeof result.reply !== "string" || !result.reply.trim()) throw new Error("The assistant returned an empty reply. Please try again.")
       const assistantMessage: Message = { role: "assistant", content: result.reply, createdAt: Date.now() }
       const complete = [...next, assistantMessage]
       setMessages(complete); saveChat(complete)
-      if (result.conversationId && result.conversationId !== chatId) setChatId(result.conversationId)
     } catch (error) {
       setMessages(messages); setDraft(clean); setAttachments(files)
       setNotice(error instanceof Error ? error.message : "The assistant could not be reached. Check the connection and try again.")
@@ -172,15 +259,16 @@ function Workspace() {
   }
 
   async function regenerate() {
-    if (!webhook || busy) { if (!webhook) setNotice("The AI connection isn’t set up yet. Add VITE_N8N_WEBHOOK_URL to enable replies."); return }
+    if (!session || busy) { if (!session) setNotice("Your free preview session is not ready. Check the Supabase setup and try again."); return }
     const lastUser = [...messages].reverse().find(message => message.role === "user")
     if (!lastUser) return
     const context = messages[messages.length - 1]?.role === "assistant" ? messages.slice(0, -1) : messages
     setBusy(true); setNotice("")
     try {
-      const response = await fetch(webhook, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conversationId: chatId, message: lastUser.content, selectedLanguage: language, sourceLanguage, targetLanguage, taskType: task, history: context.map(({ role, content }) => ({ role, content })), attachments: [] }) })
-      if (!response.ok) throw new Error(`The assistant returned an error (${response.status}). Please try again.`)
-      const result = await response.json() as { reply?: string }
+      const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ conversationId: chatId, message: lastUser.content, selectedLanguage: language, sourceLanguage, targetLanguage, taskType: task, history: context.slice(0, -1).map(({ role, content }) => ({ role, content })), attachments: [] }) })
+      const result = await response.json() as { reply?: string; error?: string; usage?: UsageSnapshot }
+      if (result.usage) setUsage(result.usage)
+      if (!response.ok) throw new Error(result.error ?? `The assistant returned an error (${response.status}). Please try again.`)
       if (typeof result.reply !== "string" || !result.reply.trim()) throw new Error("The assistant returned an empty reply. Please try again.")
       const complete = [...context, { role: "assistant" as const, content: result.reply, createdAt: Date.now() }]
       setMessages(complete); saveChat(complete)
@@ -194,7 +282,10 @@ function Workspace() {
     const next: Attachment[] = []
     for (const file of Array.from(list)) {
       if (!allowed.includes(file.type)) { setNotice(`${file.name} isn’t a supported file type. Choose PDF, TXT, CSV, JSON, PNG, JPG, or WebP.`); continue }
-      if (file.size > 10 * 1024 * 1024) { setNotice(`${file.name} is over the 10 MB limit.`); continue }
+      if (file.size > 2_400_000) { setNotice(`${file.name} is over the 2.4 MB total attachment limit.`); continue }
+      const currentSize = attachments.reduce((sum, item) => sum + item.file.size, 0)
+      const incomingSize = next.reduce((sum, item) => sum + item.file.size, 0)
+      if (currentSize + incomingSize + file.size > 2_400_000) { setNotice("Attachments must stay under 2.4 MB total for this preview."); continue }
       next.push({ file, preview: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined })
     }
     setAttachments(previous => [...previous, ...next].slice(0, 5))
@@ -205,12 +296,40 @@ function Workspace() {
   async function copyMessage(content: string, index: number) { await navigator.clipboard.writeText(content); setCopied(index); window.setTimeout(() => setCopied(-1), 1600) }
   function clearConversation() { if (!messages.length && !draft) return; if (!window.confirm("Clear this conversation from the workspace?")) return; setMessages([]); setDraft(""); setNotice(""); setChats(previous => previous.filter(chat => chat.id !== chatId)); setChatId(crypto.randomUUID()) }
 
-  return <div className="workspace-shell"><aside className={`workspace-sidebar ${sidebarOpen ? "sidebar-open" : ""}`}><div className="sidebar-top"><Logo compact /><button className="sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={17} /></button></div><GlassButton kind="primary" className="new-chat" onClick={startNewChat}><Plus size={16} /> New chat <span>⌘ K</span></GlassButton><div className="side-section-label">YOUR WORKSPACE</div><nav className="workspace-nav">{taskItems.map(item => { const Icon = item.icon; return <button className={task === item.id ? "workspace-nav-item active" : "workspace-nav-item"} key={item.id} onClick={() => { setTask(item.id); setNotice(""); setSidebarOpen(false) }}><Icon size={17} /><span>{item.label}</span>{item.id === "chat" && task === "chat" && <span className="nav-active-dot" />}</button> })}</nav><div className="sidebar-history"><div className="history-heading"><span>RECENT</span><button onClick={() => setNotice(chats.length ? "Recent chats are saved only in this browser. Open one from the list below." : "Completed conversations will appear here when the AI connection is enabled.")} aria-label="More about recent chats"><MoreHorizontal size={17} /></button></div>{chats.length ? chats.slice(0, 5).map(chat => <button key={chat.id} className={`history-item ${chatId === chat.id ? "history-selected" : ""}`} onClick={() => openChat(chat)}><MessageSquare size={14} /><span>{chat.title}</span></button>) : <p className="history-empty">Your conversations will live here.</p>}</div><div className="sidebar-bottom"><Link className="sidebar-link" to="/pricing"><Zap size={16} /><span>Plans & pricing</span><ArrowUpRight size={13} /></Link><button className="sidebar-link" onClick={() => setNotice("Settings are a frontend preview. Connect an account service to save preferences.")}><Settings2 size={16} /><span>Settings</span></button><button className="profile-row" onClick={() => navigate("/login")}><span className="avatar">N</span><span><b>Guest workspace</b><small>Preview mode</small></span><ChevronDown size={14} /></button></div></aside>
-    <div className="workspace-main"><header className="workspace-topbar"><button className="workspace-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu"><Menu size={19} /></button><div className="workspace-crumb"><span>Workspace</span><span>/</span><b>{currentTask.label}</b></div><div className="topbar-right"><span className="preview-pill"><i /> FRONTEND PREVIEW</span><button className="help-button" onClick={() => setNotice("Your messages only reach an AI service when an n8n webhook URL is configured.")} aria-label="Help"><CircleHelp size={17} /></button><Link to="/pricing" className="upgrade-button"><Zap size={14} /> Upgrade</Link></div></header>
+  async function signOut() {
+    if (!supabase) return
+    setSigningOut(true)
+    setProfileError("")
+    try {
+      const { error } = await supabase.auth.signOut()
+      if (error) throw error
+      setProfileOpen(false)
+      setSession(null)
+      setUsage(null)
+      setChats([])
+      setMessages([])
+      navigate("/login")
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : "Could not log out. Please try again.")
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
+  const usageLabel = usage
+    ? usage.tier === "preview" ? `GUEST PREVIEW · ${usage.remaining}/50 LEFT` : "FREE · UP TO 100 MESSAGES"
+    : authReady ? "SETUP REQUIRED" : "CONNECTING"
+  const accountName = session
+    ? session.user.is_anonymous ? "Guest workspace" : getAccountName(session.user)
+    : "Nexora workspace"
+
+  return <div className="workspace-shell"><aside className={`workspace-sidebar ${sidebarOpen ? "sidebar-open" : ""}`}><div className="sidebar-top"><Logo compact /><button className="sidebar-close" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X size={17} /></button></div><GlassButton kind="primary" className="new-chat" onClick={startNewChat}><Plus size={16} /> New chat <span>⌘ K</span></GlassButton><div className="side-section-label">YOUR WORKSPACE</div><nav className="workspace-nav">{taskItems.map(item => { const Icon = item.icon; return <button className={task === item.id ? "workspace-nav-item active" : "workspace-nav-item"} key={item.id} onClick={() => { setTask(item.id); setNotice(""); setSidebarOpen(false) }}><Icon size={17} /><span>{item.label}</span>{item.id === "chat" && task === "chat" && <span className="nav-active-dot" />}</button> })}</nav><div className="sidebar-history"><div className="history-heading"><span>RECENT</span><button onClick={() => setNotice(chats.length ? "Recent chats are saved only in this browser. Open one from the list below." : "Completed conversations will appear here when the AI connection is enabled.")} aria-label="More about recent chats"><MoreHorizontal size={17} /></button></div>{chats.length ? chats.slice(0, 5).map(chat => <button key={chat.id} className={`history-item ${chatId === chat.id ? "history-selected" : ""}`} onClick={() => openChat(chat)}><MessageSquare size={14} /><span>{chat.title}</span></button>) : <p className="history-empty">Your conversations will live here.</p>}</div><div className="sidebar-bottom"><Link className="sidebar-link" to="/pricing"><Zap size={16} /><span>Plans & pricing</span><ArrowUpRight size={13} /></Link><button className="sidebar-link" onClick={() => setNotice("Account preferences will be saved here when available.")}><Settings2 size={16} /><span>Settings</span></button><button className="profile-row" aria-haspopup="dialog" aria-expanded={profileOpen} onClick={() => { setProfileError(""); setProfileOpen(true) }}><span className="avatar">{accountName.charAt(0).toUpperCase()}</span><span><b>{accountName}</b><small>{session?.user.is_anonymous ? "50-message preview" : session ? "Free forever" : "Account setup"}</small></span><ChevronDown size={14} /></button></div></aside>
+    <div className="workspace-main"><header className="workspace-topbar"><button className="workspace-menu" onClick={() => setSidebarOpen(true)} aria-label="Open menu"><Menu size={19} /></button><div className="workspace-crumb"><span>Workspace</span><span>/</span><b>{currentTask.label}</b></div><div className="topbar-right"><span className="preview-pill"><i /> {usageLabel}</span><button className="help-button" onClick={() => setNotice("Guest preview includes up to 50 messages. A free account has 100 messages each day, with no trial expiry.")} aria-label="Usage limits"><CircleHelp size={17} /></button><Link to={session?.user.is_anonymous ? "/signup" : "/pricing"} className="upgrade-button"><Zap size={14} /> {session?.user.is_anonymous ? "Create account" : "Plans"}</Link></div></header>
       <main className={`chat-stage ${messages.length ? "has-messages" : ""}`}><div className="chat-column">{messages.length === 0 ? <div className="welcome-state"><div className="welcome-symbol"><span className="welcome-orbit" /><Sparkles size={23} /></div><span className="section-kicker">A FRESH PAGE, A LITTLE POSSIBILITY</span><h1>{task === "chat" ? <>What can I help you<br /><em>accomplish today?</em></> : <>{currentTask.label}<br /><em>starts here.</em></>}</h1><p>{currentTask.description} Start with a question, a thought, or something you’re working through.</p><div className="prompt-chips">{(task === "chat" ? ["Help me make a plan", "Explain a tricky idea", "Draft a thoughtful email"] : task === "translate" ? ["Translate a short note", "Keep the tone friendly", "Help with a phrase"] : task === "documents" ? ["Summarize a document", "Find the key points", "Explain a passage"] : task === "guide" ? ["Break a task into steps", "Make a simple checklist", "Help me get started"] : task === "research" ? ["Explore a new topic", "Compare two ideas", "Outline a report"] : task === "create" ? ["Brainstorm a project", "Start a first draft", "Shape an idea"] : ["Review a CSV", "Spot a pattern", "Explain these numbers"]).map(suggestion => <button key={suggestion} onClick={() => { setDraft(suggestion); inputRef.current?.focus() }}>{suggestion}<ArrowUpRight size={13} /></button>)}</div></div> : <div className="message-list">{messages.map((message, index) => <article className={`message-row ${message.role}`} key={`${message.createdAt}-${index}`}><div className="message-avatar">{message.role === "assistant" ? <span className="mini-mark">✳</span> : "Y"}</div><div className="message-body"><div className="message-name">{message.role === "assistant" ? "Nexora" : "You"}</div><p>{message.content}</p>{message.role === "assistant" && <div className="message-tools"><button onClick={() => copyMessage(message.content, index)}>{copied === index ? <Check size={13} /> : <Clipboard size={13} />}{copied === index ? "Copied" : "Copy"}</button>{index === messages.length - 1 && <button onClick={() => void regenerate()}><AudioLines size={13} /> Regenerate</button>}</div>}</div></article>)}{busy && <div className="assistant-loading"><span className="mini-mark">✳</span><span className="loading-dots"><i /><i /><i /></span><span>Thinking through it…</span></div>}</div>}
         {notice && <div className="workspace-notice" role="status"><CircleHelp size={16} /><span>{notice}</span><button onClick={() => setNotice("")} aria-label="Dismiss message"><X size={14} /></button></div>}
-        <form className="composer" onSubmit={event => sendMessage(event)}><div className="composer-top"><textarea ref={inputRef} rows={1} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage() } }} placeholder={currentTask.placeholder} aria-label="Write your message" /><button type="submit" className="send-button" disabled={busy || (!draft.trim() && attachments.length === 0)} aria-label="Send message">{busy ? <span className="button-spinner" /> : <Send size={17} />}</button></div>{attachments.length > 0 && <div className="attachment-list">{attachments.map((item, index) => <div className="attachment-chip" key={`${item.file.name}-${index}`}>{item.preview && <img src={item.preview} alt="" />}<FileText size={14} /><span>{item.file.name}</span><button type="button" onClick={() => setAttachments(previous => previous.filter((_, i) => i !== index))} aria-label={`Remove ${item.file.name}`}><X size={13} /></button></div>)}</div>}<div className="composer-bottom"><div className="composer-tools"><input ref={fileRef} type="file" hidden multiple accept=".pdf,.txt,.csv,.json,.png,.jpg,.jpeg,.webp" onChange={event => addFiles(event.target.files)} /><button type="button" onClick={() => fileRef.current?.click()}><Paperclip size={15} /><span>Attach</span></button><span className="composer-divider" />{task === "translate" ? <><label className="language-picker"><span className="language-hint">From</span><select value={sourceLanguage} onChange={event => setSourceLanguage(event.target.value)} aria-label="Source language"><option>Auto-detect</option>{languages.map(item => <option key={item}>{item}</option>)}</select><ChevronDown size={12} /></label><ArrowRight size={12} className="language-arrow" /><label className="language-picker"><span className="language-hint">To</span><select value={targetLanguage} onChange={event => setTargetLanguage(event.target.value)} aria-label="Target language">{languages.map(item => <option key={item}>{item}</option>)}</select><ChevronDown size={12} /></label></> : <label className="language-picker"><Globe2 size={15} /><select value={language} onChange={event => setLanguage(event.target.value)} aria-label="Response language">{languages.map(item => <option key={item}>{item}</option>)}</select><ChevronDown size={12} /></label>}</div><span className="composer-hint">Enter to send · Shift + Enter for a new line</span></div></form><div className="chat-disclaimer"><ShieldCheck size={13} /> {webhook ? "Responses are provided by your connected AI workflow." : "Preview workspace · AI replies need an n8n connection."}{messages.length > 0 && <button onClick={clearConversation}>Clear chat</button>}</div></div></main>
-    </div><button className={`sidebar-backdrop ${sidebarOpen ? "visible" : ""}`} aria-label="Close navigation" onClick={() => setSidebarOpen(false)} /></div>
+        {usage?.remaining === 0 && <div className="usage-limit-card" role="status"><span>{usage.tier === "preview" ? "Your 50-message preview is complete." : "You’ve reached today’s free message limit."}</span>{usage.tier === "preview" && <Link to="/signup">Create a free account for 100 messages each day <ArrowRight size={14} /></Link>}</div>}
+        <form className="composer" onSubmit={event => sendMessage(event)}><div className="composer-top"><textarea ref={inputRef} rows={1} value={draft} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage() } }} placeholder={currentTask.placeholder} aria-label="Write your message" /><button type="submit" className="send-button" disabled={busy || !authReady || !session || !usage || usage.remaining === 0 || (!draft.trim() && attachments.length === 0)} aria-label="Send message">{busy ? <span className="button-spinner" /> : <Send size={17} />}</button></div>{attachments.length > 0 && <div className="attachment-list">{attachments.map((item, index) => <div className="attachment-chip" key={`${item.file.name}-${index}`}>{item.preview && <img src={item.preview} alt="" />}<FileText size={14} /><span>{item.file.name}</span><button type="button" onClick={() => setAttachments(previous => previous.filter((_, i) => i !== index))} aria-label={`Remove ${item.file.name}`}><X size={13} /></button></div>)}</div>}<div className="composer-bottom"><div className="composer-tools"><input ref={fileRef} type="file" hidden multiple accept=".pdf,.txt,.csv,.json,.png,.jpg,.jpeg,.webp" onChange={event => addFiles(event.target.files)} /><button type="button" onClick={() => fileRef.current?.click()}><Paperclip size={15} /><span>Attach</span></button><span className="composer-divider" />{task === "translate" ? <><label className="language-picker"><span className="language-hint">From</span><select value={sourceLanguage} onChange={event => setSourceLanguage(event.target.value)} aria-label="Source language"><option>Auto-detect</option>{languages.map(item => <option key={item}>{item}</option>)}</select><ChevronDown size={12} /></label><ArrowRight size={12} className="language-arrow" /><label className="language-picker"><span className="language-hint">To</span><select value={targetLanguage} onChange={event => setTargetLanguage(event.target.value)} aria-label="Target language">{languages.map(item => <option key={item}>{item}</option>)}</select><ChevronDown size={12} /></label></> : <label className="language-picker"><Globe2 size={15} /><select value={language} onChange={event => setLanguage(event.target.value)} aria-label="Response language">{languages.map(item => <option key={item}>{item}</option>)}</select><ChevronDown size={12} /></label>}</div><span className="composer-hint">Enter to send · Shift + Enter for a new line</span></div></form><div className="chat-disclaimer"><ShieldCheck size={13} /> {usage?.tier === "free" ? `Free forever · ${usage.remaining} of ${usage.limit} messages left today.` : usage ? `Guest preview · ${usage.remaining} of 50 messages left.` : "Usage is securely tracked by your account."}{messages.length > 0 && <button onClick={clearConversation}>Clear chat</button>}</div></div></main>
+    </div><button className={`sidebar-backdrop ${sidebarOpen ? "visible" : ""}`} aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />{profileOpen && createPortal(<div className="profile-overlay" role="presentation" onClick={() => setProfileOpen(false)}><section className="profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-dialog-title" onClick={event => event.stopPropagation()}><button className="profile-dialog-close" onClick={() => setProfileOpen(false)} aria-label="Close profile"><X size={17} /></button><div className="profile-identity"><span className="profile-dialog-avatar">{accountName.charAt(0).toUpperCase()}</span><div><span className="section-kicker">ACCOUNT PROFILE</span><h2 id="profile-dialog-title">{accountName}</h2><p>{session?.user.email ?? (session?.user.is_anonymous ? "Guest preview session" : "Not signed in")}</p></div></div><div className="profile-details"><div><span>Account</span><b>{session?.user.is_anonymous ? "Guest preview" : session ? "Free account" : "Not signed in"}</b></div><div><span>Messages today</span><b>{usage ? `${usage.used} of ${usage.limit}` : "Usage unavailable"}</b></div></div>{profileError && <p className="profile-error" role="alert">{profileError}</p>}{session ? <button className="profile-logout" onClick={() => void signOut()} disabled={signingOut}><LogOut size={15} />{signingOut ? "Logging out…" : "Log out"}</button> : <Link className="profile-logout" to="/login" onClick={() => setProfileOpen(false)}>Sign in</Link>}</section></div>, document.body)}</div>
 }
 
 export default function App() {

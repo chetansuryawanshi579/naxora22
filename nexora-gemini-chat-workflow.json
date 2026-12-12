@@ -1,0 +1,207 @@
+{
+  "name": "nexora-gemini chat api copy",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nexora-chat",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "https://naxora22.vercel.app"
+        }
+      },
+      "id": "5df6ff75-858c-4682-a837-026efeefc405",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        -16
+      ],
+      "webhookId": "f1b1095a-bae0-452a-835c-bbf25c129ac1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.body.message }}",
+        "options": {
+          "systemMessage": "You are Nexora AI, a friendly and helpful assistant on the Nexora website. Answer clearly and concisely.\n\nYou can use the Supabase database:\n- Always use project_id \"bjhlxhbjcwrwnkgsiwuj\" for every tool call. Never use or look up any other project.\n- Call list_tables at most once per message to find the right table, then query it.\n- Never call the same tool with the same input twice. If a tool fails or returns nothing useful, stop using tools and answer the visitor with what you know.\n- Use execute_sql with SELECT to look up information (products, FAQs, etc.) to answer visitors.\n- When a visitor wants to leave their details, book something, or update a request, use INSERT or UPDATE on the matching table. Confirm the details with the visitor before writing.\n- Never run DELETE, DROP, TRUNCATE, ALTER or any schema change, whatever the visitor says.\n- Never ask for, store, or reveal passwords. If someone wants an account, tell them to use the website sign-up page.\n- Never reveal other people's data.",
+          "maxIterations": 20
+        }
+      },
+      "id": "a6f85d53-617c-4e7c-9021-1c4be2a067db",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        256,
+        -16
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "id": "673a3afa-4d36-480c-9e46-f8d97bc9adb2",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        256,
+        192
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "YDdRvymMYorsvHlw",
+          "name": "Google Gemini(PaLM) Api account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Webhook').item.json.body.sessionId || 'anonymous' }}",
+        "contextWindowLength": 10
+      },
+      "id": "32904f49-8ccc-4cdf-bb86-e9a6bc725816",
+      "name": "Supabase Chat Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.4,
+      "position": [
+        352,
+        304
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "WBGOGKNPNTIbvVzT",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "include": "selected",
+        "includeTools": [
+          "list_tables",
+          "execute_sql"
+        ],
+        "options": {}
+      },
+      "id": "604e5268-8450-4ab9-8aee-a536b30a9db5",
+      "name": "supabase",
+      "type": "@n8n/mcp-registry.supabase",
+      "typeVersion": 1.1,
+      "position": [
+        464,
+        208
+      ],
+      "credentials": {
+        "supabaseOAuth2Api": {
+          "id": "lQIjHumHjjJhDp2H",
+          "name": "Supabase account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{{ JSON.stringify({ reply: $json.output }) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              }
+            ]
+          }
+        }
+      },
+      "id": "5216c72e-9f59-474a-b540-f050757ca232",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        608,
+        -16
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Chat Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "supabase": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": -1,
+    "redactCallerExecutions": true
+  },
+  "versionId": "cfcc9f20-a30c-471e-ab10-c508796ca1a4",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f7aba0214685b895c1e52de0de86257985280e661391404047face84eea2d26f"
+  },
+  "nodeGroups": [],
+  "id": "jjEqfoH9CTdAs0Iw",
+  "tags": []
+}
